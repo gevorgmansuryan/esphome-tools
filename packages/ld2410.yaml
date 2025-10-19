@@ -278,6 +278,15 @@ button:
             then:
               - delay: 1s
               - lambda: |-
+                  // Auto re-enable engineering mode if turned off
+                  if (!id(ld2410_eng_mode).state) {
+                    ESP_LOGW("ld2410", "Engineering mode turned off! Re-enabling...");
+                    id(ld2410_eng_mode).turn_on();
+                  
+                    // Skip this second — no data will be collected
+                    return;
+                  }
+
                   // Helper lambda to update maxima
                   auto update = [](int &maxv, float current) {
                     int v = (int)round(current);
