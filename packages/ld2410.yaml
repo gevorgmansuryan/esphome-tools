@@ -289,7 +289,19 @@ button:
 
                   // Helper lambda to update maxima
                   auto update = [](int &maxv, float current) {
+                    // ignore invalid
+                    if (isnan(current)) {
+                      return;
+                    }
+                  
                     int v = (int)round(current);
+                  
+                    // ignore out of range values 
+                    if (v < 0 || v > 100) {
+                      return;
+                    }
+                  
+                    // update max
                     if (v > maxv) maxv = v;
                   };
 
