@@ -1,0 +1,36 @@
+# Built-in LD2410B/C background calibration, firmware 2.44+.
+# Include alongside manual-calibration.yaml (ld2410_uart and ld2410_sensor).
+# Keep the room empty; do not use manual calibration controls during this run.
+
+text_sensor:
+  - platform: ld2410
+    version:
+      name: LD2410 Firmware
+
+button:
+  - platform: template
+    name: "LD2410 Auto Calibrate (Empty Room)"
+    icon: mdi:radar
+    entity_category: config
+    on_press:
+      - script.execute: ld2410_auto_calibrate
+
+script:
+  - id: ld2410_auto_calibrate
+    mode: single
+    then:
+      # Firmware 2.44+: allow 10 seconds to leave, then sample for 60 seconds.
+      - uart.write:
+          id: ld2410_uart
+          data: [0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFF, 0x00, 0x01, 0x00, 0x04, 0x03, 0x02, 0x01]
+      - delay: 1s
+      - uart.write:
+          id: ld2410_uart
+          data: [0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0x0B, 0x00, 0x3C, 0x00, 0x04, 0x03, 0x02, 0x01]
+      - delay: 1s
+      - uart.write:
+          id: ld2410_uart
+          data: [0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0xFE, 0x00, 0x04, 0x03, 0x02, 0x01]
+      - delay: 75s
+      - lambda: id(ld2410_sensor).read_all_info();
+
