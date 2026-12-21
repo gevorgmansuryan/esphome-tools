@@ -69,14 +69,11 @@ class RadarCalibrationBoard extends HTMLElement {
   }
   connectedCallback() {
     if (this.groups) this.resize.observe(this.groups[0].plot);
-    clearInterval(this.tick);
-    this.tick = setInterval(() => {
-      if (this.running || this.live) this.update();
-    }, UPDATE_INTERVAL_MS);
+    if (this._ha) this.update();
   }
   disconnectedCallback() {
     this.resize?.disconnect();
-    clearInterval(this.tick);
+    clearTimeout(this.tick);
     cancelAnimationFrame(this.frame);
     this.frame = null;
   }
@@ -152,38 +149,70 @@ class RadarCalibrationBoard extends HTMLElement {
       this.update();
     }
   }
-  async waitForSession(check) {
-    for (let attempt = 0; attempt < 60; attempt++) {
-      if (!this.isConnected || !this._ha.connected) throw Error("Board disconnected.");
-      if (check()) return;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw Error("No confirmation from the radar. Check Engineering mode.");
-  }
   async toggleSampling() {
     if (this.toggling) return;
-    const stop = this.running || this.live;
-    this.toggling = true;
+    const stop = this.live;
+    this.toggling = stop ? "stop" : "start";
+    const retry = !stop && this.request?.target === "on";
+    this.request = null;
+    this.resetDelayed = false;
     try {
-      if (!stop) {
-        // Reset on the next Start so the stopped sample remains available to Apply.
+      if (!stop && !retry) {
+        // Do not erase an unconfirmed run if the user retries Start.
         await this.send("button", "press", "reset_peaks");
-        await this.waitForSession(
-          () =>
-            this.data?.phase === "idle" && this.data.samples === 0 && this.data.elapsed === 0 && !this.live,
-        );
+        const deadline = performance.now() + 20000;
+        while (true) {
+          if (!this.isConnected || !this._ha.connected) return;
+          const d = session(this.state("sensor", "calibration_session"));
+          if (
+            !d ||
+            this.state("switch", "engineering_mode") !== "off" ||
+            this.state("binary_sensor", "auto_calibration_running") === "on"
+          )
+            return;
+          if (d.phase === "idle" && !d.samples && !d.elapsed) break;
+          if (performance.now() >= deadline) {
+            this.resetDelayed = true;
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
       }
+      // The switch confirms the command. The session report may arrive much later.
+      this.request = { target: stop ? "off" : "on", at: performance.now() };
       await this.send("button", "press", stop ? "stop_calibration" : "start_calibration");
-      await this.waitForSession(
-        () =>
-          this.data &&
-          this.running === !stop &&
-          this.state("switch", "engineering_mode") === (stop ? "off" : "on"),
-      );
+    } catch (err) {
+      this.request = null;
+      throw err;
     } finally {
       this.toggling = false;
       this.update();
     }
+  }
+
+  updateTimer(active, d, prev) {
+    clearTimeout(this.tick);
+    const el = this.el("elapsed");
+    el.hidden = !active;
+    if (!active) {
+      this.clockOrigin = null;
+      if (el.textContent !== "00:00") el.textContent = "00:00";
+      if (this.isConnected && (this.running || this.request))
+        this.tick = setTimeout(() => this.update(), UPDATE_INTERVAL_MS);
+      return;
+    }
+    // Advance between reports without inventing samples. Late packets must not
+    // rewind the display. A real reset clears both counters on the controller.
+    const now = performance.now();
+    const running = d.phase === "running";
+    const reset =
+      running && prev?.phase === "running" && (d.samples < prev.samples || d.elapsed < prev.elapsed);
+    const origin = now - (running ? d.elapsed * 1000 : 0);
+    this.clockOrigin = reset ? origin : Math.min(this.clockOrigin ?? now, origin);
+    const elapsed = now - this.clockOrigin;
+    const text = formatTime(Math.floor(elapsed / 1000));
+    if (el.textContent !== text) el.textContent = text;
+    if (this.isConnected) this.tick = setTimeout(() => this.update(), Math.ceil(1000 - (elapsed % 1000)));
   }
   async act(target) {
     const action = target.dataset.action;
@@ -288,6 +317,7 @@ class RadarCalibrationBoard extends HTMLElement {
     </tr>`;
     this.shadowRoot.innerHTML = `<style>${styles}</style>
     <div class="surface"><main>
+      <div class="readings">
       <header>
         <div class="top">
           <div id="picker"></div>
@@ -308,11 +338,11 @@ class RadarCalibrationBoard extends HTMLElement {
           </div>
           <div class="info"><span id="status"></span><span id="count"></span></div>
           <details><summary>How to tune the radar</summary>
-            <p>Start turns Engineering on and resumes the timer and peak recording. Stop turns Engineering off and pauses the timer for review. Recording continues if you close the dashboard.</p>
+            <p>Start clears previous results and turns Engineering on. Stop clears the timer and keeps the results for review. Sampling continues on the board when you close this panel.</p>
             <p>The white circle shows the change since the previous reading. The red bar runs from zero to the highest energy measured. Scales expand above 15 as needed.</p>
             <p>Tap a zone to adjust its margins. Press Enter or leave a field to save. Clear a zone margin to use the shared margin or a fixed default marked F. Suggested values are the peak plus margin, capped at 100. Higher thresholds reduce sensitivity.</p>
             <p>Check the ranges to include in Apply. The header checkbox selects or clears all nine. Each checkbox covers Move and Still. Review the yellow markers before applying. The Saved button opens direct radar control and bypasses the preview.</p>
-            <p>Reset clears the timer, peaks and detections. It keeps your selection. With Engineering on, the next reading starts a fresh sample. Margins and saved thresholds stay unchanged.</p>
+            <p>The timer ticks locally between reports. Only the board supplies readings, peaks and frame counts. A delayed update does not change saved thresholds.</p>
           </details>
         </div>
         <div id="events" hidden>
@@ -330,7 +360,10 @@ class RadarCalibrationBoard extends HTMLElement {
           <span><i class="saved"></i>Saved</span><span id="proposal"><i class="suggested"></i>Suggested</span>
           <small id="selected"></small>
         </div>
-        <div id="hint" role="status"></div><div id="message" role="alert"></div>
+        <div class="feedback">
+          <div id="message" role="alert"></div>
+          <div id="hint" role="status"></div>
+        </div>
       </header>
       <table class="zones" aria-label="Radar zones">
         <thead><tr>
@@ -340,6 +373,7 @@ class RadarCalibrationBoard extends HTMLElement {
         </tr></thead>
         <tbody>${Array.from({ length: 9 }, (_, i) => zone(i)).join("")}</tbody>
       </table>
+      </div>
       <div class="actions">
         <button id="sample" data-action="sample" disabled>
           <i aria-hidden="true"></i><span id="sample-label">Start</span>
@@ -591,11 +625,15 @@ class RadarCalibrationBoard extends HTMLElement {
     const ok = !!d && ["on", "off"].includes(eng) && this._ha.connected !== false;
     const running = (this.running = d?.phase === "running");
     const writing = d?.phase === "applying";
-    const busy = automatic || writing || this.resetting || this.toggling;
+    if (this.request?.target === eng) this.request = null;
+    if (d?.phase === "idle" || running) this.resetDelayed = false;
+    const pendingMode = this.request && performance.now() - this.request.at < 15000;
+    const busy = automatic || writing || this.resetting || this.toggling || pendingMode;
     const waiting = this.pending.size > 0;
     this.picker.disabled = waiting || !!this.resetting || !!this.toggling;
     const stamp = this._ha.states[this.id("sensor", "calibration_session")]?.last_updated;
-    const stale = running && stamp && Date.now() - Date.parse(stamp) > 7000;
+    const reportAge = stamp ? Math.max(0, Date.now() - Date.parse(stamp)) : 0;
+    const stale = running && reportAge > 7000;
     this.live = ok && eng === "on";
     const capturing = this.live || running;
     const sample = !!d?.samples;
@@ -641,9 +679,12 @@ class RadarCalibrationBoard extends HTMLElement {
     // The switch can turn off before the last session report reaches HA.
     const showTimer = this.live && !automatic;
     this.el("sample").classList.toggle("recording", showTimer);
-    setText("sample-label", showTimer ? "Stop" : "Start");
-    this.el("elapsed").hidden = !showTimer;
-    setText("elapsed", showTimer && running ? formatTime(d.elapsed) : "00:00");
+    const changing = pendingMode && ok && !automatic;
+    setText(
+      "sample-label",
+      changing ? (this.request.target === "off" ? "Stopping…" : "Starting…") : showTimer ? "Stop" : "Start",
+    );
+    this.updateTimer(showTimer, d, prev);
     this.changedZones = [];
     let valid = ok && !margins.includes(null);
     this.changes = 0;
@@ -760,8 +801,17 @@ class RadarCalibrationBoard extends HTMLElement {
     let hint = "";
     if (!ok) hint = "Check the board connection and enabled ESPHome entities.";
     else if (automatic) hint = "Automatic calibration in progress.";
-    else if (stale) hint = "Waiting for a fresh controller update.";
+    else if (this.request) {
+      const action = this.request.target === "on" ? "Start" : "Stop";
+      hint = pendingMode
+        ? "Waiting for Engineering to turn " + this.request.target + "…"
+        : action + " unconfirmed. Check the connection before retrying.";
+    } else if (this.toggling === "start" && !this.live) hint = "Clearing the previous sample…";
+    else if (this.resetDelayed) hint = "Reset unconfirmed. Sampling was not started.";
     else if (running && !this.live) hint = "Waiting for the final sample.";
+    else if (this.live && !running) hint = "Engineering is on. Waiting for the first sample.";
+    else if (this.live && reportAge > 3000)
+      hint = "Last sample received " + Math.floor(reportAge / 1000) + "s ago. Timer estimated.";
     else if (!maskReady) hint = "Waiting for the controller's zone selection.";
     else if (!valid) hint = "Waiting for thresholds and margins.";
     else if (writing) hint = "Checking the new thresholds…";
@@ -774,12 +824,13 @@ class RadarCalibrationBoard extends HTMLElement {
 }
 
 const styles = `
-:host{display:block;color-scheme:dark;--line:#293441;--muted:#acbbcd;--bg:#101720;--fg:#f2f6fd;
+:host{display:block;height:100%;color-scheme:dark;--line:#293441;--muted:#acbbcd;--bg:#101720;--fg:#f2f6fd;
   --panel:#192331;--blue:#356fe2;--mint:#50dbce;--max:#ff737b;--gold:#ffcb56}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
- .surface{display:block;border:0;border-radius:0;box-shadow:none;background:var(--bg);color:var(--fg);max-width:920px;margin:auto}
-main{container-type:inline-size;padding:0 16px;font:14px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.surface{height:100%;background:var(--bg);color:var(--fg);max-width:920px;margin:auto}
+.readings{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 16px;scrollbar-gutter:stable}
+main{height:100%;display:grid;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);container-type:inline-size;font:14px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-variant-numeric:tabular-nums}
 button,input{font:inherit;color:inherit;background:transparent;min-width:0;border:0;border-radius:0;padding:0}
 button{cursor:pointer}button:disabled{cursor:default}
 button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #92caff;outline-offset:2px}
@@ -824,7 +875,8 @@ p{margin:7px 0 0}
 }
 #hint,#message{font-size:12px;color:var(--muted)}
 #message{color:var(--max)}
-#message:not(:empty),#hint:not(:empty){padding-bottom:10px}
+.feedback{min-height:27px;padding-bottom:10px;overflow-wrap:anywhere}
+#message:not(:empty)+#hint{display:none}
 .legend{height:43px;gap:15px;color:var(--muted);font-size:12px;font-weight:520;white-space:nowrap}
 .legend span{gap:5px}
 small{margin-left:auto;color:var(--muted);font-size:12px;font-weight:450}
@@ -885,7 +937,7 @@ input:not(:checked)+.name{color:var(--muted);font-weight:450}
 .adjust{width:100%;min-height:32px;color:var(--gold)}
 .adjust input{flex:1;accent-color:var(--gold);height:30px;cursor:pointer}
 output{min-width:23px;text-align:right}
-.actions{position:sticky;bottom:0;z-index:5;background:var(--bg);padding:6px 0 10px;gap:10px}
+.actions{background:var(--bg);padding:8px 16px 10px;gap:10px;border-top:1px solid var(--line)}
 .actions button{justify-content:center;height:42px;font-size:14px;font-weight:620;gap:7px;background:var(--blue);flex:1}
 .actions #sample.recording{background:#c63745}
 #elapsed{font-size:14px;font-weight:650;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -956,7 +1008,8 @@ class RadarCalibrationPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `
       <style>
-        :host{display:flex;flex-direction:column;height:100%;background:#101720;color:#f2f6fd}
+        :host{display:block;height:100%;background:#101720;color:#f2f6fd}
+        .panel{height:100%;display:flex;flex-direction:column}
         header{display:flex;gap:12px;align-items:center;flex:none;height:var(--header-height,56px);
           background:var(--app-header-background-color,#192331);color:var(--app-header-text-color,#fff);
           padding-inline:4px 16px;border-bottom:1px solid #ffffff12}
@@ -966,8 +1019,10 @@ class RadarCalibrationPanel extends HTMLElement {
         select,button{font:inherit;padding:8px 14px;background:#192331;color:inherit;border:1px solid #52647a;
           cursor:pointer;max-width:100%;color-scheme:dark}
       </style>
-      <header><ha-menu-button></ha-menu-button><h1>Radar Calibration</h1></header>
-      <div id="content"><div id="notice" role="status">Finding radar boards…</div></div>`;
+      <div class="panel">
+        <header><ha-menu-button></ha-menu-button><h1>Radar Calibration</h1></header>
+        <div id="content"><div id="notice" role="status">Finding radar boards…</div></div>
+      </div>`;
     this.menu = this.shadowRoot.querySelector("ha-menu-button");
     this.content = this.shadowRoot.getElementById("content");
     this.notice = this.shadowRoot.getElementById("notice");

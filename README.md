@@ -45,7 +45,7 @@ The **Engineering** indicator shows the radar's current mode. Each Move and Stil
 
 ## Manual calibration
 
-1. Empty the detection area. Press **Start** to clear the previous sample and turn Engineering on. The button changes to **Stop** with a timer inside it. The controller collects all 18 energy readings from each valid engineering frame and updates Home Assistant once a second. Recording continues without a time limit, even with the dashboard closed.
+1. Empty the detection area. Press **Start** to clear the previous sample and turn Engineering on. The button changes to **Stop** with a timer inside it. The controller collects all 18 energy readings from each valid engineering frame and updates Home Assistant once a second. Recording continues without a time limit, even with the dashboard closed. Engineering mode confirms Start and Stop. The timer ticks locally between reports. If reports are delayed, the panel shows the age of the last sample. Only the board supplies frame counts, peaks and detections.
 2. Press **Stop** or switch Engineering off manually. The button returns to **Start** and clears its timer. Peaks, detections and suggested settings stay available for review and **Apply** until the next Start.
 3. Compare the white **Saved** markers with the yellow **Suggested** markers after stopping. Each suggestion uses the measured peak plus the margin, capped at 100, unless a fixed default applies. Higher thresholds reduce sensitivity.
 4. Open settings for the shared Move and Still margins. Tap a zone to edit its individual margins or drag a **Suggested** slider. Press Enter or leave the field to save. Escape cancels the edit. Clear a zone margin to restore its shared margin or fixed default (F50 or F0).

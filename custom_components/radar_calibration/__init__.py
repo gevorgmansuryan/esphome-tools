@@ -109,7 +109,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             webcomponent_name="radar-calibration-panel",
             sidebar_title=TITLE,
             sidebar_icon="radarcal:radar",
-            module_url=f"{ASSETS}/radar-calibration.js?v=1.0.0",
+            module_url=f"{ASSETS}/radar-calibration.js?v=1.0.1",
         )
     except Exception:
         frontend.remove_extra_js_url(hass, ICON_URL)
