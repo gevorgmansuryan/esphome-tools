@@ -1,0 +1,20 @@
+{
+  "domain": "radar_calibration",
+  "name": "Radar Calibration",
+  "codeowners": [
+    "@gevorgmansuryan"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/gevorgmansuryan/esphome-tools#radar-calibration",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/gevorgmansuryan/esphome-tools/issues",
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

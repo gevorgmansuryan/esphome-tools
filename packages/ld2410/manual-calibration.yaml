@@ -5,7 +5,6 @@
 substitutions:
   tx_pin: TX                      # replace with your TX pin
   rx_pin: RX                      # replace with your RX pin
-  default_collection_seconds: 30  # how many seconds to collect calibration data
   default_move_margin: 2          # default threshold margin to add on top of maxima
   default_still_margin: 1         # default threshold margin to add on top of maxima
   
@@ -30,52 +29,24 @@ substitutions:
   g8_still: -1
 
 ##########################
-# Globals to store maxima
+# Index 0..8 is moving energy, 9..17 is still energy.
 ##########################
 globals:
-  # Move energy maxima per gate
-  - { id: max_g0_move, type: int, initial_value: '0' }
-  - { id: max_g1_move, type: int, initial_value: '0' }
-  - { id: max_g2_move, type: int, initial_value: '0' }
-  - { id: max_g3_move, type: int, initial_value: '0' }
-  - { id: max_g4_move, type: int, initial_value: '0' }
-  - { id: max_g5_move, type: int, initial_value: '0' }
-  - { id: max_g6_move, type: int, initial_value: '0' }
-  - { id: max_g7_move, type: int, initial_value: '0' }
-  - { id: max_g8_move, type: int, initial_value: '0' }
-
-  # Still energy maxima per gate
-  - { id: max_g0_still, type: int, initial_value: '0' }
-  - { id: max_g1_still, type: int, initial_value: '0' }
-  - { id: max_g2_still, type: int, initial_value: '0' }
-  - { id: max_g3_still, type: int, initial_value: '0' }
-  - { id: max_g4_still, type: int, initial_value: '0' }
-  - { id: max_g5_still, type: int, initial_value: '0' }
-  - { id: max_g6_still, type: int, initial_value: '0' }
-  - { id: max_g7_still, type: int, initial_value: '0' }
-  - { id: max_g8_still, type: int, initial_value: '0' }
-
-  # Move energy fixed values per gate
-  - { id: fixed_g0_move, type: std::string, initial_value: '"${g0_move}"' }
-  - { id: fixed_g1_move, type: std::string, initial_value: '"${g1_move}"' }
-  - { id: fixed_g2_move, type: std::string, initial_value: '"${g2_move}"' }
-  - { id: fixed_g3_move, type: std::string, initial_value: '"${g3_move}"' }
-  - { id: fixed_g4_move, type: std::string, initial_value: '"${g4_move}"' }
-  - { id: fixed_g5_move, type: std::string, initial_value: '"${g5_move}"' }
-  - { id: fixed_g6_move, type: std::string, initial_value: '"${g6_move}"' }
-  - { id: fixed_g7_move, type: std::string, initial_value: '"${g7_move}"' }
-  - { id: fixed_g8_move, type: std::string, initial_value: '"${g8_move}"' }
-
-  # Still energy fixed values per gate
-  - { id: fixed_g0_still, type: std::string, initial_value: '"${g0_still}"' }
-  - { id: fixed_g1_still, type: std::string, initial_value: '"${g1_still}"' }
-  - { id: fixed_g2_still, type: std::string, initial_value: '"${g2_still}"' }
-  - { id: fixed_g3_still, type: std::string, initial_value: '"${g3_still}"' }
-  - { id: fixed_g4_still, type: std::string, initial_value: '"${g4_still}"' }
-  - { id: fixed_g5_still, type: std::string, initial_value: '"${g5_still}"' }
-  - { id: fixed_g6_still, type: std::string, initial_value: '"${g6_still}"' }
-  - { id: fixed_g7_still, type: std::string, initial_value: '"${g7_still}"' }
-  - { id: fixed_g8_still, type: std::string, initial_value: '"${g8_still}"' }
+  - { id: radar_min, type: 'std::array<int, 18>' }
+  - { id: radar_max, type: 'std::array<int, 18>' }
+  - id: radar_fixed
+    type: 'std::array<int, 18>'
+    initial_value: '{${g0_move}, ${g1_move}, ${g2_move}, ${g3_move}, ${g4_move}, ${g5_move}, ${g6_move}, ${g7_move}, ${g8_move}, ${g0_still}, ${g1_still}, ${g2_still}, ${g3_still}, ${g4_still}, ${g5_still}, ${g6_still}, ${g7_still}, ${g8_still}}'
+  - { id: radar_plan, type: 'std::array<int, 18>' }
+  - { id: radar_phase, type: std::string, initial_value: '"idle"' }
+  - { id: radar_tick, type: uint32_t, initial_value: '0' }
+  - { id: radar_elapsed, type: int, initial_value: '0' }
+  - { id: radar_samples, type: int, initial_value: '0' }
+  - { id: radar_detections, type: int, initial_value: '0' }
+  - { id: radar_crossings, type: uint32_t, initial_value: '0' }
+  - { id: radar_recent, type: 'std::array<std::string, 5>' }
+  - { id: radar_last_event, type: std::string }
+  - { id: radar_auto_busy, type: bool, initial_value: 'false' }
 
 ##########################
 # Logger
@@ -93,6 +64,97 @@ uart:
   baud_rate: 256000
   parity: none
   stop_bits: 1
+  # Observe the same RX bytes consumed by ld2410, before its per-sensor filters.
+  # No dummy receiver, UART writes or per-frame logging.
+  debug:
+    direction: RX
+    after:
+      delimiter: [0xF8, 0xF7, 0xF6, 0xF5]
+      bytes: 512
+      timeout: 250ms
+    sequence:
+      - lambda: |-
+          // A command response may precede the periodic report in the buffer.
+          const size_t n = bytes.size();
+          if (n < 23 || bytes[n-6] != 0x55 || bytes[n-5] != 0 ||
+              bytes[n-4] != 0xF8 || bytes[n-3] != 0xF7 || bytes[n-2] != 0xF6 || bytes[n-1] != 0xF5) return;
+          const uint8_t *f = nullptr;
+          for (size_t len : {45, 23}) {
+            if (n < len) continue;
+            const auto *p = bytes.data() + n - len;
+            if (p[0] == 0xF4 && p[1] == 0xF3 && p[2] == 0xF2 && p[3] == 0xF1 &&
+                p[4] == len - 10 && p[5] == 0 && p[6] == (len == 45 ? 1 : 2) && p[7] == 0xAA) {
+              f = p;
+              break;
+            }
+          }
+          if (!f || f[8] > 3 || f[11] > 100 || f[14] > 100) return;
+          const bool engineering = f[6] == 1;
+          if (engineering)
+            for (int i = 0; i < 18; ++i) if (f[19+i] > 100) return;
+
+          // Count clear-to-present edges, including short ones. Do not count an
+          // existing target again on Start or a switch from moving to still.
+          static bool present = true;
+          const bool edge = !present && f[8] != 0;
+          present = f[8] != 0;
+          // Follow actual reports, including changes from outside the card.
+          const bool collecting = engineering && !id(radar_auto_busy) && id(radar_phase) != "applying";
+          if (collecting && id(radar_phase) != "running") {
+            id(radar_tick) = millis();
+            id(radar_phase) = "running";
+          } else if (!collecting && id(radar_phase) == "running") {
+            id(radar_phase) = id(radar_samples) ? "stopped" : "idle";
+            id(publish_session).execute();
+          }
+          if (!edge && !collecting) return;
+
+          number::Number *thresholds[] = {
+            id(g0_move_threshold), id(g1_move_threshold), id(g2_move_threshold),
+            id(g3_move_threshold), id(g4_move_threshold), id(g5_move_threshold),
+            id(g6_move_threshold), id(g7_move_threshold), id(g8_move_threshold),
+            id(g0_still_threshold), id(g1_still_threshold), id(g2_still_threshold),
+            id(g3_still_threshold), id(g4_still_threshold), id(g5_still_threshold),
+            id(g6_still_threshold), id(g7_still_threshold), id(g8_still_threshold)
+          };
+          if (collecting) {
+            // Count only active seconds, including across millis() rollover.
+            const uint32_t seconds = (millis() - id(radar_tick)) / 1000U;
+            id(radar_tick) += seconds * 1000U;
+            id(radar_elapsed) += seconds;
+            for (int i = 0; i < 18; ++i) {
+              const int value = f[19+i];
+              id(radar_min)[i] = id(radar_samples) ? std::min(id(radar_min)[i], value) : value;
+              id(radar_max)[i] = std::max(id(radar_max)[i], value);
+              if (thresholds[i]->has_state() && value > thresholds[i]->state)
+                id(radar_crossings) |= 1UL << i;
+            }
+            ++id(radar_samples);
+          }
+          if (!edge) return;
+
+          // The report has no triggering gate ID. Estimate using the upper
+          // distance of each gate at this edge, preferring Move.
+          const bool moving = (f[8] & 1) != 0;
+          const int offset = moving ? 9 : 12;
+          const int cm = f[offset] | (f[offset+1] << 8);
+          const int energy = f[offset+2];
+          const auto resolution = id(radar_resolution).current_option();
+          const int step = resolution == "0.75m" ? 75 : resolution == "0.2m" ? 20 : 0;
+          const int zone = step && cm && cm <= 8 * step ? (cm + step - 1) / step : -1;
+          const int index = zone + (moving ? 0 : 9);
+          const int gate = engineering && zone >= 0 ? f[19+index] : -1;
+          const int saved = zone >= 0 && thresholds[index]->has_state() &&
+              std::isfinite(thresholds[index]->state) ? (int) thresholds[index]->state : -1;
+          const std::string event = str_sprintf(",%c,%d,%d,%d,%d,%d,%d",
+              moving ? 'M' : 'S', cm, energy, step, zone, gate, saved);
+          id(radar_last_event) = std::to_string(millis()) + event;
+          if (collecting) {
+            auto &recent = id(radar_recent);
+            for (size_t i = recent.size()-1; i > 0; --i) recent[i] = recent[i-1];
+            recent[0] = std::to_string(id(radar_elapsed)) + event;
+            ++id(radar_detections);
+          }
 
 ld2410:
   id: ld2410_sensor
@@ -201,6 +263,7 @@ number:
     id: ld2410_move_margin
     mode: box
     optimistic: true
+    restore_value: true
     initial_value: ${default_move_margin}
     min_value: 0
     max_value: 100
@@ -211,25 +274,76 @@ number:
     id: ld2410_still_margin
     mode: box
     optimistic: true
+    restore_value: true
     initial_value: ${default_still_margin}
     min_value: 0
     max_value: 100
     step: 1
 
+  # One bit per gate, shared by Move and Still. The card edits all nine together.
   - platform: template
-    name: "Collection Seconds"
-    id: ld2410_collection_seconds
+    name: Calibration Zone Mask
+    id: ld2410_zone_mask
+    icon: mdi:checkbox-multiple-marked-outline
+    entity_category: config
     mode: box
     optimistic: true
-    initial_value: ${default_collection_seconds}
-    min_value: 30
-    max_value: 3600
+    restore_value: true
+    initial_value: 511
+    min_value: 0
+    max_value: 511
     step: 1
+
+  # -1 uses the package default (fixed value or shared margin).
+  - <<: &gate_margin
+      platform: template
+      entity_category: config
+      mode: box
+      optimistic: true
+      restore_value: true
+      initial_value: -1
+      min_value: -1
+      max_value: 100
+      step: 1
+    name: G0 move margin
+    id: g0_move_margin
+  - { <<: *gate_margin, id: g1_move_margin, name: G1 move margin }
+  - { <<: *gate_margin, id: g2_move_margin, name: G2 move margin }
+  - { <<: *gate_margin, id: g3_move_margin, name: G3 move margin }
+  - { <<: *gate_margin, id: g4_move_margin, name: G4 move margin }
+  - { <<: *gate_margin, id: g5_move_margin, name: G5 move margin }
+  - { <<: *gate_margin, id: g6_move_margin, name: G6 move margin }
+  - { <<: *gate_margin, id: g7_move_margin, name: G7 move margin }
+  - { <<: *gate_margin, id: g8_move_margin, name: G8 move margin }
+  - { <<: *gate_margin, id: g0_still_margin, name: G0 still margin }
+  - { <<: *gate_margin, id: g1_still_margin, name: G1 still margin }
+  - { <<: *gate_margin, id: g2_still_margin, name: G2 still margin }
+  - { <<: *gate_margin, id: g3_still_margin, name: G3 still margin }
+  - { <<: *gate_margin, id: g4_still_margin, name: G4 still margin }
+  - { <<: *gate_margin, id: g5_still_margin, name: G5 still margin }
+  - { <<: *gate_margin, id: g6_still_margin, name: G6 still margin }
+  - { <<: *gate_margin, id: g7_still_margin, name: G7 still margin }
+  - { <<: *gate_margin, id: g8_still_margin, name: G8 still margin }
 
 ##########################
 # Report sensor
 ##########################
 text_sensor:
+  - platform: template
+    id: radar_session
+    name: Calibration Session
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: radar_events
+    name: Calibration Detections
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: radar_latest
+    name: Last Radar Detection
+    entity_category: diagnostic
+    update_interval: never
   - platform: template
     name: "Calibration Report"
     id: ld2410_max_report
@@ -241,6 +355,7 @@ text_sensor:
 select:
   - platform: ld2410
     distance_resolution:
+      id: radar_resolution
       name: Distance resolution
     light_function:
       name: Light function
@@ -259,144 +374,148 @@ button:
     restart: { name: "Restart" }
     query_params: { name: "Query Params" }
 
-  # Start calibration button
   - platform: template
-    name: "Start Calibration"
+    name: Start Calibration
     id: start_collection_button
     on_press:
-      then:
-        - switch.turn_on: ld2410_eng_mode
-        - delay: 500ms
-        - lambda: |-
-            // Reset all maxima
-            id(max_g0_move)=id(max_g1_move)=id(max_g2_move)=id(max_g3_move)=id(max_g4_move)=0;
-            id(max_g5_move)=id(max_g6_move)=id(max_g7_move)=id(max_g8_move)=0;
-            id(max_g0_still)=id(max_g1_still)=id(max_g2_still)=id(max_g3_still)=id(max_g4_still)=0;
-            id(max_g5_still)=id(max_g6_still)=id(max_g7_still)=id(max_g8_still)=0;
-        - repeat:
-            count: !lambda "return id(ld2410_collection_seconds).state;"
-            then:
-              - delay: 1s
-              - lambda: |-
-                  // Auto re-enable engineering mode if turned off
-                  if (!id(ld2410_eng_mode).state) {
-                    ESP_LOGW("ld2410", "Engineering mode turned off! Re-enabling...");
-                    id(ld2410_eng_mode).turn_on();
-                  
-                    // Skip this second — no data will be collected
-                    return;
-                  }
+      - if:
+          condition:
+            lambda: return !id(radar_auto_busy) && id(radar_phase) != "applying";
+          then:
+            - switch.turn_on: ld2410_eng_mode
 
-                  // Helper lambda to update maxima
-                  auto update = [](int &maxv, float current) {
-                    // ignore invalid
-                    if (isnan(current)) {
-                      return;
-                    }
-                  
-                    int v = (int)round(current);
-                  
-                    // ignore out of range values 
-                    if (v < 0 || v > 100) {
-                      return;
-                    }
-                  
-                    // update max
-                    if (v > maxv) maxv = v;
-                  };
-
-                  // Update all move gates
-                  update(id(max_g0_move), id(g0_move_energy).state);
-                  update(id(max_g1_move), id(g1_move_energy).state);
-                  update(id(max_g2_move), id(g2_move_energy).state);
-                  update(id(max_g3_move), id(g3_move_energy).state);
-                  update(id(max_g4_move), id(g4_move_energy).state);
-                  update(id(max_g5_move), id(g5_move_energy).state);
-                  update(id(max_g6_move), id(g6_move_energy).state);
-                  update(id(max_g7_move), id(g7_move_energy).state);
-                  update(id(max_g8_move), id(g8_move_energy).state);
-
-                  // Update all still gates
-                  update(id(max_g0_still), id(g0_still_energy).state);
-                  update(id(max_g1_still), id(g1_still_energy).state);
-                  update(id(max_g2_still), id(g2_still_energy).state);
-                  update(id(max_g3_still), id(g3_still_energy).state);
-                  update(id(max_g4_still), id(g4_still_energy).state);
-                  update(id(max_g5_still), id(g5_still_energy).state);
-                  update(id(max_g6_still), id(g6_still_energy).state);
-                  update(id(max_g7_still), id(g7_still_energy).state);
-                  update(id(max_g8_still), id(g8_still_energy).state);
-
-                  // Update text report
-                  id(update_report).execute();
-        - switch.turn_off: ld2410_eng_mode
-
-  # Apply thresholds button
   - platform: template
-    name: "Apply Config"
+    name: Stop Calibration
     on_press:
-      then:
-        - lambda: |-
-            int move_margin = (int)id(ld2410_move_margin).state;
-            int still_margin = (int)id(ld2410_still_margin).state;
+      - if:
+          condition:
+            lambda: return !id(radar_auto_busy) && id(radar_phase) != "applying";
+          then:
+            - switch.turn_off: ld2410_eng_mode
 
-            std::array<esphome::number::Number*,9> move_nums = {
+  - platform: template
+    name: Reset Peaks
+    on_press:
+      - if:
+          condition:
+            lambda: return !id(radar_auto_busy) && id(radar_phase) != "applying";
+          then:
+            - lambda: |-
+                id(radar_samples) = id(radar_elapsed) = 0;
+                id(radar_tick) = millis();
+                id(radar_last_event).clear();
+                id(radar_latest).publish_state("");
+                if (id(radar_phase) != "running") id(radar_phase) = "idle";
+            - script.execute: publish_session
+
+  - platform: template
+    name: Apply Config
+    on_press:
+      - if:
+          condition:
+            lambda: |-
+              return !id(radar_auto_busy) && !id(ld2410_eng_mode).state && id(radar_samples) > 0 &&
+                  id(ld2410_zone_mask).state > 0 && id(ld2410_zone_mask).state <= 511 &&
+                  (id(radar_phase) == "stopped" ||
+                   id(radar_phase) == "applied" || id(radar_phase) == "mismatch");
+          then:
+            - script.execute: apply_calibration
+
+# Publish once a second while the radar sends engineering reports.
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (!id(radar_last_event).empty() && id(radar_latest).state != id(radar_last_event))
+            id(radar_latest).publish_state(id(radar_last_event));
+          if (!id(radar_session).has_state() || id(radar_phase) == "running")
+            id(publish_session).execute();
+
+script:
+  - id: publish_session
+    then:
+      - lambda: |-
+          if (!id(radar_samples)) {
+            id(radar_min).fill(0);
+            id(radar_max).fill(0);
+            id(radar_detections) = id(radar_crossings) = 0;
+            id(radar_recent).fill("");
+          }
+          // Keep the session CSV layout. A duration of zero means no time limit.
+          std::string data = id(radar_phase) + "," + std::to_string(id(radar_elapsed)) +
+            ",0," + std::to_string(id(radar_samples));
+          for (auto *group : {&id(radar_min), &id(radar_max), &id(radar_fixed)})
+            for (int value : *group) data += "," + std::to_string(value);
+          // Detection count, 18-bit crossing mask, then up to five newest events.
+          std::string events = std::to_string(id(radar_detections)) + "," + std::to_string(id(radar_crossings));
+          for (const auto &event : id(radar_recent))
+            if (!event.empty()) events += ";" + event;
+          if (!id(radar_events).has_state() || id(radar_events).state != events)
+            id(radar_events).publish_state(events);
+          id(radar_session).publish_state(data);
+          std::string report;
+          for (int i = 0; i < 18; i++) {
+            report += i == 0 ? "Move: " : i == 9 ? " | Still: " : ",";
+            report += std::to_string(id(radar_max)[i]);
+          }
+          if (id(ld2410_max_report).state != report) id(ld2410_max_report).publish_state(report);
+
+  - id: apply_calibration
+    mode: single
+    then:
+      - lambda: |-
+          number::Number *margins[] = {
+              id(g0_move_margin), id(g1_move_margin), id(g2_move_margin),
+              id(g3_move_margin), id(g4_move_margin), id(g5_move_margin),
+              id(g6_move_margin), id(g7_move_margin), id(g8_move_margin),
+              id(g0_still_margin), id(g1_still_margin), id(g2_still_margin),
+              id(g3_still_margin), id(g4_still_margin), id(g5_still_margin),
+              id(g6_still_margin), id(g7_still_margin), id(g8_still_margin)
+          };
+          // Capture the selection once for both the write and the readback.
+          const int zones = id(ld2410_zone_mask).state;
+          id(radar_plan).fill(-1);
+          for (int i = 0; i < 18; i++) {
+            if (!(zones & (1 << (i % 9)))) continue;
+            const int margin = margins[i]->state;
+            const int shared = i < 9 ? id(ld2410_move_margin).state : id(ld2410_still_margin).state;
+            const int value = margin < 0 && id(radar_fixed)[i] >= 0
+                ? id(radar_fixed)[i] : id(radar_max)[i] + (margin < 0 ? shared : margin);
+            id(radar_plan)[i] = std::clamp(value, 0, 100);
+          }
+          id(radar_phase) = "applying";
+      - script.execute: publish_session
+      # Allow each paired gate write and parameter reply to finish before the next one.
+      - repeat:
+          count: 18
+          then:
+            - lambda: |-
+                number::Number *gates[] = {
+                  id(g0_move_threshold), id(g1_move_threshold), id(g2_move_threshold),
+                  id(g3_move_threshold), id(g4_move_threshold), id(g5_move_threshold),
+                  id(g6_move_threshold), id(g7_move_threshold), id(g8_move_threshold),
+                  id(g0_still_threshold), id(g1_still_threshold), id(g2_still_threshold),
+                  id(g3_still_threshold), id(g4_still_threshold), id(g5_still_threshold),
+                  id(g6_still_threshold), id(g7_still_threshold), id(g8_still_threshold)
+                };
+                auto *gate = gates[iteration];
+                const int value = id(radar_plan)[iteration];
+                if (value >= 0 && !id(radar_auto_busy) && gate->has_state() && gate->state != value)
+                  gate->make_call().set_value(value).perform();
+            - delay: !lambda "return id(radar_plan)[iteration] >= 0 ? 250 : 0;"
+      - lambda: id(ld2410_sensor).read_all_info();
+      - delay: 1s
+      - lambda: |-
+          number::Number *gates[] = {
               id(g0_move_threshold), id(g1_move_threshold), id(g2_move_threshold),
               id(g3_move_threshold), id(g4_move_threshold), id(g5_move_threshold),
-              id(g6_move_threshold), id(g7_move_threshold), id(g8_move_threshold)
-            };
-            std::array<esphome::number::Number*,9> still_nums = {
+              id(g6_move_threshold), id(g7_move_threshold), id(g8_move_threshold),
               id(g0_still_threshold), id(g1_still_threshold), id(g2_still_threshold),
               id(g3_still_threshold), id(g4_still_threshold), id(g5_still_threshold),
               id(g6_still_threshold), id(g7_still_threshold), id(g8_still_threshold)
-            };
-
-            std::array<int,9> max_move = {
-              id(max_g0_move), id(max_g1_move), id(max_g2_move),
-              id(max_g3_move), id(max_g4_move), id(max_g5_move),
-              id(max_g6_move), id(max_g7_move), id(max_g8_move)
-            };
-            std::array<std::string ,9> fixed_move = {
-              id(fixed_g0_move), id(fixed_g1_move), id(fixed_g2_move),
-              id(fixed_g3_move), id(fixed_g4_move), id(fixed_g5_move),
-              id(fixed_g6_move), id(fixed_g7_move), id(fixed_g8_move)
-            };
-
-            std::array<int,9> max_still = {
-              id(max_g0_still), id(max_g1_still), id(max_g2_still),
-              id(max_g3_still), id(max_g4_still), id(max_g5_still),
-              id(max_g6_still), id(max_g7_still), id(max_g8_still)
-            };
-            std::array<std::string ,9> fixed_still = {
-              id(fixed_g0_still), id(fixed_g1_still), id(fixed_g2_still),
-              id(fixed_g3_still), id(fixed_g4_still), id(fixed_g5_still),
-              id(fixed_g6_still), id(fixed_g7_still), id(fixed_g8_still)
-            };
-
-            for (int i = 0; i < 9; i++) {
-              int move_val  = fixed_move[i] != "-1" ? atoi(fixed_move[i].c_str()) : max_move[i] + move_margin;
-              int still_val = fixed_still[i] != "-1" ? atoi(fixed_still[i].c_str()) : max_still[i] + still_margin;
-
-              move_nums[i]->make_call().set_value((float)move_val).perform();
-              still_nums[i]->make_call().set_value((float)still_val).perform();
-            }
-
-            ESP_LOGI("ld2410", "Applied thresholds (defaults if set, otherwise maxima) + margins");
-##########################
-# Scripts
-##########################
-script:
-  # Builds and publishes a text report of maxima
-  - id: update_report
-    then:
-      - lambda: |-
-          char buf[512];
-          snprintf(buf, sizeof(buf),
-            "Move: %d,%d,%d,%d,%d,%d,%d,%d,%d | Still: %d,%d,%d,%d,%d,%d,%d,%d,%d",
-            id(max_g0_move), id(max_g1_move), id(max_g2_move), id(max_g3_move), id(max_g4_move),
-            id(max_g5_move), id(max_g6_move), id(max_g7_move), id(max_g8_move),
-            id(max_g0_still), id(max_g1_still), id(max_g2_still), id(max_g3_still), id(max_g4_still),
-            id(max_g5_still), id(max_g6_still), id(max_g7_still), id(max_g8_still)
-          );
-          id(ld2410_max_report).publish_state(std::string(buf));     
-          ESP_LOGI("ld2410", "%s", buf);
+          };
+          id(radar_phase) = "applied";
+          for (int i = 0; i < 18; i++)
+            if (id(radar_plan)[i] >= 0 && (!gates[i]->has_state() || gates[i]->state != id(radar_plan)[i]))
+              id(radar_phase) = "mismatch";
+      - script.execute: publish_session

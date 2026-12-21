@@ -1,0 +1,14 @@
+{
+  "title": "Radar Calibration",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Radar Calibration",
+        "description": "Add Radar Calibration to the sidebar. The panel finds ESPHome boards with the LD2410 manual calibration package. Opening the panel leaves radar settings unchanged."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Radar Calibration is already configured."
+    }
+  }
+}
